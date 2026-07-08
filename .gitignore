@@ -1,0 +1,9 @@
+# Ignore all binaries, paks, and libraries in the installation folder
+*
+
+# Allow tracking only documentation and script files
+!README.md
+!auto-update.py
+!installed_version.txt
+!antigravity-ide.desktop
+!.gitignore

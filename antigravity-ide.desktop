@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Antigravity IDE
+Comment=AI-powered integrated development environment
+Exec="/home/jigyashu/Anti Gravity/Installation/antigravity-ide" %F
+Icon=/home/jigyashu/Anti Gravity/Installation/resources/app/resources/linux/code.png
+Type=Application
+Terminal=false
+StartupNotify=true
+StartupWMClass=antigravity-ide
+Categories=Utility;Development;IDE;
+MimeType=text/plain;inode/directory;
+Keywords=vscode;antigravity;ide;agent;developer;
