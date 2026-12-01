@@ -6,11 +6,20 @@ import urllib.request
 import gzip
 import subprocess
 import shutil
+import signal
+import tempfile
 
-INSTALL_DIR = "/home/jigyashu/Anti Gravity/Installation"
+# Override with: ANTIGRAVITY_INSTALL_DIR=/path/to/install python3 auto-update.py
+INSTALL_DIR = os.path.realpath(os.path.expanduser(
+    os.environ.get("ANTIGRAVITY_INSTALL_DIR", "/home/jigyashu/Anti Gravity/Installation")
+))
 VERSION_FILE = os.path.join(INSTALL_DIR, "installed_version.txt")
 LOG_FILE = os.path.join(INSTALL_DIR, "updater.log")
 TEMP_TARBALL = os.path.join(INSTALL_DIR, "update.tar.gz")
+
+# Files that belong to this repo/updater and must survive an update.
+PRESERVE = {".git", ".gitignore", "README.md", "auto-update.py", "installed_version.txt",
+            "antigravity-ide.desktop", "updater.log", "update.tar.gz"}
 
 def log(message):
     msg = f"[*] {message}"
@@ -87,7 +96,7 @@ def kill_running_instances():
             exe_link = os.path.join(proc_dir, 'exe')
             if os.path.exists(exe_link):
                 exe_path = os.readlink(exe_link)
-                if exe_path.startswith(INSTALL_DIR):
+                if exe_path.startswith(INSTALL_DIR + os.sep):
                     log(f"Stopping running process {pid} ({exe_path})...")
                     os.kill(int(pid), 9)  # Force kill to ensure files are released
                     killed += 1
@@ -96,6 +105,61 @@ def kill_running_instances():
     if killed > 0:
         import time
         time.sleep(0.5)
+
+def verify_tarball(path):
+    """Read the whole archive once; a truncated or corrupt download fails here."""
+    res = subprocess.run(["tar", "-tzf", path], capture_output=True, text=True)
+    if res.returncode != 0:
+        log(f"Downloaded archive is corrupt: {res.stderr.strip()[:300]}")
+        return False
+    return True
+
+
+def extract_to_staging(tarball):
+    """Extract into a staging dir next to the install dir (same filesystem)."""
+    staging = tempfile.mkdtemp(prefix=".antigravity-staging-", dir=os.path.dirname(INSTALL_DIR))
+    res = subprocess.run(["tar", "-xzf", tarball, "--strip-components=1", "-C", staging],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        shutil.rmtree(staging, ignore_errors=True)
+        log(f"Extraction failed: {res.stderr}")
+        return None
+    return staging
+
+
+def swap_in(staging):
+    """Move each extracted entry into INSTALL_DIR with fast renames.
+
+    The old copy of each entry is kept until every new entry is in place,
+    so a failure part-way through is rolled back instead of leaving a mix
+    of old and new files.
+    """
+    backup = tempfile.mkdtemp(prefix=".antigravity-backup-", dir=os.path.dirname(INSTALL_DIR))
+    moved = []
+    try:
+        for name in sorted(os.listdir(staging)):
+            if name in PRESERVE:
+                continue
+            target = os.path.join(INSTALL_DIR, name)
+            if os.path.lexists(target):
+                os.rename(target, os.path.join(backup, name))
+            os.rename(os.path.join(staging, name), target)
+            moved.append(name)
+    except Exception:
+        log("Swap failed; restoring previous files...")
+        for name in moved:
+            target = os.path.join(INSTALL_DIR, name)
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target, ignore_errors=True)
+            elif os.path.lexists(target):
+                os.remove(target)
+        for name in os.listdir(backup):
+            os.rename(os.path.join(backup, name), os.path.join(INSTALL_DIR, name))
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
+    shutil.rmtree(staging, ignore_errors=True)
+
 
 def perform_update(download_url, latest_version):
     log(f"New update available: {latest_version}. Downloading...")
@@ -119,21 +183,21 @@ def perform_update(download_url, latest_version):
                 return False
 
         log("Download completed successfully.")
-        
-        # Stop instances running from this install directory
-        kill_running_instances()
-        
-        log("Extracting update files...")
-        # Extract to INSTALL_DIR stripping the top-level directory
-        res = subprocess.run([
-            "tar", "-xzf", TEMP_TARBALL, "--strip-components=1", "-C", INSTALL_DIR
-        ], capture_output=True, text=True)
-        
-        if res.returncode != 0:
-            log(f"Extraction failed: {res.stderr}")
-            if os.path.exists(TEMP_TARBALL):
-                os.remove(TEMP_TARBALL)
+
+        # Validate and unpack everything BEFORE touching the running install.
+        if not verify_tarball(TEMP_TARBALL):
+            os.remove(TEMP_TARBALL)
             return False
+        log("Extracting update files to staging area...")
+        staging = extract_to_staging(TEMP_TARBALL)
+        if not staging:
+            os.remove(TEMP_TARBALL)
+            return False
+
+        # Stop instances running from this install directory, then swap files in.
+        kill_running_instances()
+        log("Installing new files...")
+        swap_in(staging)
 
         # Set permissions
         log("Setting executable permissions...")
@@ -159,6 +223,16 @@ def perform_update(download_url, latest_version):
         return False
 
 def main():
+    # Killing the IDE can close the terminal this script was started from.
+    # Ignore the resulting SIGHUP so the update is never interrupted mid-way.
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+    if not os.path.isdir(INSTALL_DIR):
+        log(f"Install directory not found: {INSTALL_DIR}")
+        log("Set ANTIGRAVITY_INSTALL_DIR to your Antigravity installation folder.")
+        sys.exit(1)
+
     installed = get_installed_version()
     log(f"Current installed version: {installed}")
     latest, download_url = check_for_updates()

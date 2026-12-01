@@ -105,3 +105,21 @@ If an installation is already corrupted, it can be manually repaired using this 
    ```bash
    "/home/jigyashu/Anti Gravity/Installation/antigravity-ide"
    ```
+
+
+---
+
+## 🔒 Update Safety (v2)
+
+The updater now also protects against the original failure mode end to end:
+
+1. **Ignores `SIGHUP`**: closing the IDE (and the terminal the updater was started from) can no longer kill the updater mid-update.
+2. **Verifies the archive** with `tar -tzf` before touching the install, which catches truncated downloads even without a `Content-Length` header.
+3. **Extracts to a staging folder** next to the install, then swaps each entry in with fast renames. If anything fails part-way, the previous files are restored.
+4. **Keeps repo files** (`.git`, `README.md`, `auto-update.py`, version file, `.desktop`) out of the swap.
+
+Use a different install location with:
+
+```bash
+ANTIGRAVITY_INSTALL_DIR="$HOME/Apps/Antigravity" python3 auto-update.py
+```
